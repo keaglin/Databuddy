@@ -210,7 +210,7 @@ describe("CacheStorage", () => {
 					expect(union.sort()).toEqual(["a", "b"])
 				}).pipe(Effect.provide(layer))
 			)
-		)
+		})
 
 		describe("scard", () => {
 			it.effect("returns cardinality of a set", () =>
