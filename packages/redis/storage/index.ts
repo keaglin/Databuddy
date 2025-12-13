@@ -15,3 +15,4 @@ export {
 // Layer implementations
 export { MemoryStorageLayer, makeMemoryStorageLayer } from "./MemoryStorage.js"
 export { makeRedisStorageLayer, RedisStorageLayer } from "./RedisStorage.js"
+export { makeUnstorageLayer } from "./UnstorageStorage.js"
