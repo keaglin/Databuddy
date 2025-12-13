@@ -16,3 +16,7 @@ export {
 export { MemoryStorageLayer, makeMemoryStorageLayer } from "./MemoryStorage.js"
 export { makeRedisStorageLayer, RedisStorageLayer } from "./RedisStorage.js"
 export { makeUnstorageLayer } from "./UnstorageStorage.js"
+
+// Legacy adapter for backward compatibility
+export { createDrizzleCache } from "./LegacyAdapter.js"
+export type { LegacyCacheConfig, LegacyDrizzleCache } from "./LegacyAdapter.js"
