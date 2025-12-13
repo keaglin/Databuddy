@@ -4,8 +4,10 @@
   "description": "Redis caching and pub/sub utilities for Databuddy",
   "main": "index.ts",
   "dependencies": {
+    "effect": "^3.12.0",
     "ioredis": "^5.8.2",
     "superjson": "catalog:",
+    "unstorage": "^1.14.4",
     "zod": "catalog:"
   },
   "devDependencies": {
