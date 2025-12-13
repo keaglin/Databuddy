@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer } from "effect"
 import { describe, expect, it } from "@effect/vitest"
 import { CacheStorage } from "./CacheStorage.js"
 import { DrizzleCache, makeDrizzleCacheLayer } from "./DrizzleCache.js"
@@ -90,6 +90,45 @@ describe("DrizzleCache", () => {
 				expect(ttl).toBeGreaterThan(0)
 				expect(ttl).toBeLessThanOrEqual(120)
 			}).pipe(Effect.provide(fullLayer))
+		)
+
+		it.effect("single-flight: concurrent requests share same result", () =>
+			Effect.gen(function* () {
+				const cache = yield* DrizzleCache
+				let callCount = 0
+
+				const queryFn = async () => {
+					callCount++
+					// Simulate slow query
+					await new Promise((resolve) => setTimeout(resolve, 50))
+					return { data: "shared-value", callId: callCount }
+				}
+
+				// Start multiple concurrent requests for the same key
+				const fiber1 = yield* cache
+					.withCache({ key: "concurrent-key", queryFn })
+					.pipe(Effect.fork)
+				const fiber2 = yield* cache
+					.withCache({ key: "concurrent-key", queryFn })
+					.pipe(Effect.fork)
+				const fiber3 = yield* cache
+					.withCache({ key: "concurrent-key", queryFn })
+					.pipe(Effect.fork)
+
+				// Wait for all to complete
+				const [result1, result2, result3] = yield* Effect.all([
+					Fiber.join(fiber1),
+					Fiber.join(fiber2),
+					Fiber.join(fiber3),
+				])
+
+				// All should get the same result
+				expect(result1).toEqual(result2)
+				expect(result2).toEqual(result3)
+
+				// queryFn should only be called ONCE (single-flight protection)
+				expect(callCount).toBe(1)
+			}).pipe(Effect.provide(testLayer))
 		)
 	})
 
