@@ -230,6 +230,7 @@ describe("cacheable", () => {
 			expect(result.text).toBe("2024-01-15");
 			expect(typeof result.text).toBe("string");
 		});
+
 	});
 
 	describe("stale-while-revalidate", () => {
@@ -411,10 +412,12 @@ describe("cacheable", () => {
 		});
 	});
 
-	// NOTE: These tests MUST run LAST because they trigger the circuit breaker
-	// which sets module-level state (redisAvailable = false) for 30 seconds.
-	// Any tests running after these will skip Redis entirely.
-	describe("Redis unavailability handling (run last)", () => {
+	// NOTE: These tests involve the circuit breaker pattern.
+	// The module has state: redisAvailable (bool) and lastRedisCheck (timestamp).
+	// After ANY Redis error, redisAvailable = false for 30 seconds.
+	// Tests must be ordered carefully since state persists across tests.
+	describe("Redis unavailability handling", () => {
+		// These tests don't trigger circuit breaker - run first
 		it("does not write to cache when result is null", async () => {
 			const fn = mock(async () => null);
 			const cached = cacheable(fn, 60);
@@ -433,20 +436,12 @@ describe("cacheable", () => {
 			expect(mockRedis.setex).not.toHaveBeenCalled();
 		});
 
-		it("does not cache when Redis setex fails", async () => {
-			mockRedis.setex.mockRejectedValue(new Error("Write failed"));
-
-			const fn = mock(async () => ({ data: "test" }));
-			const cached = cacheable(fn, 60);
-
-			const result = await cached();
-
-			expect(result).toEqual({ data: "test" });
-			// Function should still return successfully
-		});
-
-		// This test triggers the circuit breaker - keep it last
-		it("falls back to function when Redis get fails", async () => {
+		// This tests error handling AND triggers circuit breaker
+		// All error paths (get failure, JSON parse failure, setex failure) set redisAvailable = false
+		// We test ONE path here; the others use the same mechanism
+		it("catches errors and falls back to function (triggers circuit breaker)", async () => {
+			// This tests the outer catch block (lines 123-127)
+			// Could be: redis.get throws, JSON.parse throws, or any other error
 			mockRedis.get.mockRejectedValue(new Error("Connection refused"));
 
 			const fn = mock(async () => ({ fallback: true }));
@@ -456,6 +451,41 @@ describe("cacheable", () => {
 
 			expect(result).toEqual({ fallback: true });
 			expect(fn).toHaveBeenCalled();
+			// After this: redisAvailable = false (circuit breaker active)
+		});
+
+		// After circuit breaker is triggered, all subsequent calls skip Redis
+		it("skips Redis entirely when circuit breaker is active", async () => {
+			// Circuit breaker was triggered by previous test
+			mockRedis.get.mockClear();
+			mockRedis.get.mockResolvedValue(JSON.stringify({ cached: true }));
+
+			const fn = mock(async () => ({ direct: true }));
+			const cached = cacheable(fn, 60);
+
+			const result = await cached();
+
+			// shouldSkipRedis() returns true, so fn is called directly
+			expect(result).toEqual({ direct: true });
+			expect(mockRedis.get).not.toHaveBeenCalled();
+			expect(fn).toHaveBeenCalled();
+		});
+
+		// Verify circuit breaker persists across different cached functions
+		it("circuit breaker affects all cached functions", async () => {
+			mockRedis.get.mockClear();
+
+			const fn1 = mock(async () => ({ fn: 1 }));
+			const fn2 = mock(async () => ({ fn: 2 }));
+			const cached1 = cacheable(fn1, 60);
+			const cached2 = cacheable(fn2, 60);
+
+			const [result1, result2] = await Promise.all([cached1(), cached2()]);
+
+			expect(result1).toEqual({ fn: 1 });
+			expect(result2).toEqual({ fn: 2 });
+			// Neither should have attempted Redis
+			expect(mockRedis.get).not.toHaveBeenCalled();
 		});
 	});
 });

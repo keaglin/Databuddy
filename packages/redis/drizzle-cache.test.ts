@@ -339,6 +339,21 @@ describe("drizzle-cache", () => {
 				expect(queryFn).toHaveBeenCalledTimes(1);
 			});
 
+			it("falls through to queryFn when cached value is malformed JSON", async () => {
+				// This tests that JSON.parse errors are caught in the try block
+				redis.get.mockResolvedValue("not valid json {{{");
+				const queryFn = mock(() => Promise.resolve({ fresh: true }));
+
+				const result = await cache.withCache({
+					key: "malformed-json",
+					queryFn,
+				});
+
+				// Should fall through to queryFn since JSON.parse failed
+				expect(result).toEqual({ fresh: true });
+				expect(queryFn).toHaveBeenCalledTimes(1);
+			});
+
 			it("still returns result when redis.set fails", async () => {
 				redis.set.mockRejectedValue(new Error("Redis write failed"));
 				const queryFn = mock(() => Promise.resolve({ data: "important" }));
