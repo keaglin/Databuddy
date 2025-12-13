@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Ref } from "effect"
+import { Context, Deferred, Effect, Layer, Ref } from "effect"
 import { CacheStorage } from "./CacheStorage.js"
 import type { CacheConnectionError } from "./errors.js"
 
@@ -76,9 +76,10 @@ export const makeDrizzleCacheLayer = (config: DrizzleCacheConfig) =>
 			const storage = yield* CacheStorage
 			const { namespace } = config
 
-			// Single-flight protection using Effect Ref
+			// Single-flight protection using Deferred
+			// Deferred allows multiple fibers to await the same result (like Promise)
 			const inflightRequests = yield* Ref.make(
-				new Map<string, Effect.Effect<unknown, CacheConnectionError>>()
+				new Map<string, Deferred.Deferred<unknown, CacheConnectionError>>()
 			)
 
 			// Key formatting helpers
@@ -184,38 +185,44 @@ export const makeDrizzleCacheLayer = (config: DrizzleCacheConfig) =>
 					}
 
 					// Check for inflight request (single-flight protection)
+					// Use Deferred so multiple callers await the SAME result
 					const inflight = yield* Ref.get(inflightRequests)
-					const existingRequest = inflight.get(cacheKey)
+					const existingDeferred = inflight.get(cacheKey)
 
-					if (existingRequest) {
+					if (existingDeferred) {
 						yield* Effect.logDebug(`WAIT: ${cacheKey} (single-flight)`)
-						return (yield* existingRequest) as T
+						// Await the existing deferred - returns same result to all waiters
+						return (yield* Deferred.await(existingDeferred)) as T
 					}
 
 					yield* Effect.logDebug(`MISS: ${cacheKey}`)
 
-					// Create the request effect
-					const requestEffect = Effect.gen(function* () {
-						const result = yield* Effect.promise(queryFn)
-						yield* setCacheWithTtl(cacheKey, result, ttl)
+					// Create a new Deferred for this request
+					const deferred = yield* Deferred.make<unknown, CacheConnectionError>()
+
+					// Register the deferred before starting work
+					yield* Ref.update(inflightRequests, (map) => {
+						const newMap = new Map(map)
+						newMap.set(cacheKey, deferred)
+						return newMap
+					})
+
+					// Execute the query and complete the deferred
+					const result = yield* Effect.gen(function* () {
+						const queryResult = yield* Effect.promise(queryFn)
+						yield* setCacheWithTtl(cacheKey, queryResult, ttl)
 
 						if (autoInvalidate) {
 							yield* setupInvalidationTracking(key, tables, tag)
 						}
 
 						yield* Effect.logDebug(`RESOLVED: ${cacheKey}`)
-						return result
-					})
-
-					// Register inflight request
-					yield* Ref.update(inflightRequests, (map) => {
-						const newMap = new Map(map)
-						newMap.set(cacheKey, requestEffect as Effect.Effect<unknown, CacheConnectionError>)
-						return newMap
-					})
-
-					// Execute and cleanup
-					const result = yield* requestEffect.pipe(
+						return queryResult
+					}).pipe(
+						Effect.tap((result) => Deferred.succeed(deferred, result)),
+						Effect.tapErrorCause((cause) =>
+							Deferred.failCause(deferred, cause)
+						),
 						Effect.ensuring(
 							Ref.update(inflightRequests, (map) => {
 								const newMap = new Map(map)
