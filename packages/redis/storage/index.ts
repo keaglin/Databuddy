@@ -19,4 +19,8 @@ export { makeUnstorageLayer } from "./UnstorageStorage.js"
 
 // Legacy adapter for backward compatibility
 export { createDrizzleCache } from "./LegacyAdapter.js"
-export type { LegacyCacheConfig, LegacyDrizzleCache } from "./LegacyAdapter.js"
+export type {
+	CacheDriver,
+	LegacyCacheConfig,
+	LegacyDrizzleCache,
+} from "./LegacyAdapter.js"

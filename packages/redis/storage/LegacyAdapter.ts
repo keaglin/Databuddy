@@ -1,9 +1,17 @@
 import { Effect, Layer, Runtime } from "effect"
 import type Redis from "ioredis"
+import type { Storage } from "unstorage"
 import { CacheStorage } from "./CacheStorage.js"
 import { DrizzleCache, makeDrizzleCacheLayer } from "./DrizzleCache.js"
 import type { WithCacheArgs } from "./DrizzleCache.js"
+import { MemoryStorageLayer } from "./MemoryStorage.js"
 import { makeRedisStorageLayer } from "./RedisStorage.js"
+import { makeUnstorageLayer } from "./UnstorageStorage.js"
+
+/**
+ * Cache driver types
+ */
+export type CacheDriver = "redis" | "unstorage" | "memory"
 
 /**
  * Configuration matching the original createDrizzleCache API
@@ -11,6 +19,18 @@ import { makeRedisStorageLayer } from "./RedisStorage.js"
 export interface LegacyCacheConfig {
 	redis: Redis
 	namespace?: string
+	/**
+	 * Override storage driver (defaults to CACHE_DRIVER env var, then "redis")
+	 */
+	driver?: CacheDriver
+	/**
+	 * Unstorage instance (required when driver is "unstorage")
+	 */
+	unstorage?: Storage
+	/**
+	 * Whether unstorage driver supports native TTL
+	 */
+	unstorageNativeTtl?: boolean
 }
 
 /**
@@ -37,6 +57,45 @@ export interface LegacyDrizzleCache {
 }
 
 /**
+ * Get the configured cache driver from environment or config
+ */
+function getDriver(config: LegacyCacheConfig): CacheDriver {
+	if (config.driver) return config.driver
+	const envDriver = process.env.CACHE_DRIVER as CacheDriver | undefined
+	if (envDriver && ["redis", "unstorage", "memory"].includes(envDriver)) {
+		return envDriver
+	}
+	return "redis"
+}
+
+/**
+ * Create the storage layer based on driver configuration
+ */
+function createStorageLayer(
+	config: LegacyCacheConfig,
+	driver: CacheDriver
+): Layer.Layer<CacheStorage> {
+	switch (driver) {
+		case "memory":
+			return MemoryStorageLayer
+
+		case "unstorage":
+			if (!config.unstorage) {
+				throw new Error(
+					'CACHE_DRIVER="unstorage" requires an unstorage instance in config.unstorage'
+				)
+			}
+			return makeUnstorageLayer(config.unstorage, {
+				nativeTtl: config.unstorageNativeTtl,
+			})
+
+		case "redis":
+		default:
+			return makeRedisStorageLayer(config.redis)
+	}
+}
+
+/**
  * Create a Promise-based DrizzleCache that wraps the Effect-based implementation
  *
  * This provides backward compatibility with existing code that uses:
@@ -45,17 +104,41 @@ export interface LegacyDrizzleCache {
  * await cache.withCache({ key, queryFn })
  * ```
  *
- * Under the hood, it uses the new Effect-based DrizzleCache with
- * the CacheStorage abstraction, enabling future driver swaps.
+ * ## Driver Configuration
  *
- * @param config - Redis client and optional namespace
+ * Set `CACHE_DRIVER` environment variable or pass `driver` in config:
+ *
+ * - `redis` (default) - Uses the provided Redis client
+ * - `memory` - In-memory storage (for testing)
+ * - `unstorage` - Uses unstorage (pass `unstorage` instance in config)
+ *
+ * ### Using unstorage
+ *
+ * ```typescript
+ * import { createStorage } from "unstorage"
+ * import redisDriver from "unstorage/drivers/redis"
+ *
+ * const storage = createStorage({ driver: redisDriver({ url }) })
+ * const cache = createDrizzleCache({
+ *   redis, // Still required for type compat, but unused
+ *   namespace: "goals",
+ *   driver: "unstorage",
+ *   unstorage: storage,
+ *   unstorageNativeTtl: true,
+ * })
+ * ```
+ *
+ * @param config - Redis client, namespace, and optional driver configuration
  * @returns Promise-based cache interface matching the original API
  */
-export function createDrizzleCache(config: LegacyCacheConfig): LegacyDrizzleCache {
-	const { redis, namespace = "cache" } = config
+export function createDrizzleCache(
+	config: LegacyCacheConfig
+): LegacyDrizzleCache {
+	const { namespace = "cache" } = config
+	const driver = getDriver(config)
 
-	// Build the layer stack: DrizzleCache -> CacheStorage -> Redis
-	const storageLayer = makeRedisStorageLayer(redis)
+	// Build the layer stack: DrizzleCache -> CacheStorage -> Driver
+	const storageLayer = createStorageLayer(config, driver)
 	const cacheLayer = makeDrizzleCacheLayer({ namespace })
 	const fullLayer = cacheLayer.pipe(Layer.provide(storageLayer))
 
@@ -66,7 +149,9 @@ export function createDrizzleCache(config: LegacyCacheConfig): LegacyDrizzleCach
 	const runPromise = <A, E>(
 		effect: Effect.Effect<A, E, DrizzleCache | CacheStorage>
 	): Promise<A> =>
-		Runtime.runPromise(runtime)(effect.pipe(Effect.provide(fullLayer))) as Promise<A>
+		Runtime.runPromise(runtime)(
+			effect.pipe(Effect.provide(fullLayer))
+		) as Promise<A>
 
 	return {
 		withCache<T>(args: {
